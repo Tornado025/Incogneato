@@ -1,0 +1,144 @@
+import { useRouter } from 'expo-router';
+import React, { useState } from 'react';
+import { Alert } from 'react-native';
+import Header from '../components/Header';
+import { PrimaryButton, PrimaryButtonText, SecondaryButton, SecondaryButtonText } from '../components/styles/button';
+import { CardBase } from '../components/styles/card';
+import { Input } from '../components/styles/input';
+import { Column, LargeGap, MediumGap, ScreenLayout } from '../components/styles/layouts';
+import { BaseText, Heading1Text, LabelText } from '../components/styles/typography';
+import { useAuthStore } from '../store/auth';
+
+export default function SignUpScreen() {
+  const [name, setName] = useState('');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  
+  const { signUp, isLoading } = useAuthStore();
+  const router = useRouter();
+
+  const handleSignUp = async () => {
+    if (!name || !email || !password || !confirmPassword) {
+      Alert.alert('Error', 'Please fill in all fields');
+      return;
+    }
+
+    if (password !== confirmPassword) {
+      Alert.alert('Error', 'Passwords do not match');
+      return;
+    }
+
+    if (password.length < 6) {
+      Alert.alert('Error', 'Password must be at least 6 characters');
+      return;
+    }
+
+    try {
+      await signUp(email, password, name);
+      router.replace('/(tabs)');
+    } catch (error) {
+      Alert.alert('Error', 'Failed to sign up. Please try again.');
+    }
+  };
+
+  return (
+    <>
+      <Header title="Sign Up" />
+      <ScreenLayout>
+        <CardBase>
+          <Heading1Text>Welcome to Incogneato 🥗</Heading1Text>
+          <BaseText>Create your account to get started</BaseText>
+          
+          <LargeGap />
+          
+          <Column>
+            <LabelText>Name</LabelText>
+            <Input
+              placeholder="Enter your name"
+              value={name}
+              onChangeText={setName}
+              autoCapitalize="words"
+              editable={!isLoading}
+            />
+          </Column>
+          
+          <MediumGap />
+          
+          <Column>
+            <LabelText>Email</LabelText>
+            <Input
+              placeholder="Enter your email"
+              value={email}
+              onChangeText={setEmail}
+              keyboardType="email-address"
+              autoCapitalize="none"
+              autoComplete="email"
+              editable={!isLoading}
+            />
+          </Column>
+          
+          <MediumGap />
+          
+          <Column>
+            <LabelText>Password</LabelText>
+            <Input
+              placeholder="Enter your password"
+              value={password}
+              onChangeText={setPassword}
+              secureTextEntry
+              autoCapitalize="none"
+              editable={!isLoading}
+            />
+          </Column>
+          
+          <MediumGap />
+          
+          <Column>
+            <LabelText>Confirm Password</LabelText>
+            <Input
+              placeholder="Confirm your password"
+              value={confirmPassword}
+              onChangeText={setConfirmPassword}
+              secureTextEntry
+              autoCapitalize="none"
+              editable={!isLoading}
+            />
+          </Column>
+          
+          <LargeGap />
+          
+          <PrimaryButton onPress={handleSignUp} disabled={isLoading}>
+            <PrimaryButtonText>
+              {isLoading ? 'Creating Account...' : 'Sign Up'}
+            </PrimaryButtonText>
+          </PrimaryButton>
+          
+          <MediumGap />
+          
+          <SecondaryButton onPress={() => router.push('/(tabs)/home')} disabled={isLoading}>
+            <SecondaryButtonText>
+              Go to Home
+            </SecondaryButtonText>
+          </SecondaryButton>
+          
+          <MediumGap />
+          
+          <SecondaryButton onPress={() => router.push('/(tabs)/health')} disabled={isLoading}>
+            <SecondaryButtonText>
+              Go to Health
+            </SecondaryButtonText>
+          </SecondaryButton>
+          
+          <MediumGap />
+          
+          <SecondaryButton onPress={() => router.push('/(tabs)/privacy')} disabled={isLoading}>
+            <SecondaryButtonText>
+              Go to Privacy
+            </SecondaryButtonText>
+          </SecondaryButton>
+      </CardBase>
+    </ScreenLayout>
+    </>
+  );
+}
