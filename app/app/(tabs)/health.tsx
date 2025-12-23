@@ -66,6 +66,38 @@ const GoalUnit = styled(BaseText)`
   min-width: 40px;
 `;
 
+const TemplateChipsContainer = styled.View`
+  flex-direction: row;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 16px;
+`;
+
+const TemplateChip = styled.TouchableOpacity<{ selected: boolean }>`
+  padding: 10px 16px;
+  border-radius: 8px;
+  border: 2px solid ${({ theme, selected }) => selected ? theme.colors.primary : theme.colors.border};
+  background-color: ${({ theme, selected }) => selected ? theme.colors.primary : theme.colors.card};
+  flex: 1;
+  min-width: 30%;
+  align-items: center;
+`;
+
+const TemplateChipText = styled(BaseText)<{ selected: boolean }>`
+  color: ${({ theme, selected }) => selected ? theme.colors.onPrimary : theme.colors.text};
+  font-family: ${({ theme, selected }) => selected ? theme.fonts.bold.fontFamily : theme.fonts.regular.fontFamily};
+  font-size: 13px;
+`;
+
+const GoalTemplateLabel = styled(BaseText)`
+  font-size: 11px;
+  color: ${({ theme }) => theme.colors.primary};
+  font-family: ${({ theme }) => theme.fonts.bold.fontFamily};
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  margin-left: 8px;
+`;
+
 const SliderContainer = styled.View`
   margin-top: 8px;
 `;
@@ -115,33 +147,60 @@ const DateButton = styled.TouchableOpacity`
 
 const AddedBiomarkerCard = styled(CardBase)`
   margin-top: 12px;
-  position: relative;
+`;
+
+const LogEntryRow = styled.View`
+  flex-direction: row;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 12px;
+`;
+
+const LogEntryInfoSection = styled.View`
+  flex: 1;
+  gap: 8px;
+`;
+
+const ValueBox = styled.View`
+  padding: 12px 16px;
+  border-radius: 8px;
+  background-color: ${({ theme }) => theme.colors.background};
+  align-items: center;
+  gap: 6px;
+`;
+
+const InfoText = styled(BaseText)`
+  font-size: 12px;
+  color: ${({ theme }) => theme.colors.disabledTextThemeResponsive};
+  line-height: 18px;
+`;
+
+const ReferenceRangeRow = styled.View`
+  flex-direction: row;
+  align-items: center;
+  gap: 4px;
 `;
 
 const TrashIconButton = styled.TouchableOpacity`
-  position: absolute;
-  top: 8px;
-  right: 8px;
-  padding: 4px;
-  z-index: 10;
+  padding: 6px;
+  border-radius: 4px;
 `;
 
 const StatusBadge = styled.View<{ status: string }>`
-  padding: 4px 8px;
-  border-radius: 4px;
+  padding: 6px 12px;
+  border-radius: 8px;
   background-color: ${({ theme, status }) => 
     status === 'normal' ? theme.colors.success : 
-    status === 'high' ? theme.colors.notification : 
-    theme.colors.warning};
+    theme.colors.notification};
   align-self: flex-start;
-  margin-top: 4px;
 `;
 
 const StatusText = styled.Text`
   color: ${({ theme }) => theme.colors.onPrimary};
-  font-size: 10px;
+  font-size: 11px;
   font-family: ${({ theme }) => theme.fonts.bold.fontFamily};
   text-transform: uppercase;
+  letter-spacing: 0.5px;
 `;
 
 // Component 1: Health Details (About)
@@ -181,13 +240,49 @@ const HealthDetails = () => {
 const DailyGoals = () => {
   const theme = useTheme() as Theme;
   const [isEditing, setIsEditing] = useState(false);
+  const [selectedTemplate, setSelectedTemplate] = useState<string | null>('general');
+  
+  const goalTemplates = {
+    'general': {
+      name: 'General Health',
+      values: [
+        { name: 'Calories', value: 2200, min: 1000, max: 4000, unit: 'kcal' },
+        { name: 'Protein', value: 80, min: 50, max: 300, unit: 'g' },
+        { name: 'Fats', value: 70, min: 20, max: 200, unit: 'g' },
+        { name: 'Carbohydrates', value: 275, min: 50, max: 500, unit: 'g' },
+      ]
+    },
+    'weightloss': {
+      name: 'Weight Loss',
+      values: [
+        { name: 'Calories', value: 1800, min: 1000, max: 4000, unit: 'kcal' },
+        { name: 'Protein', value: 120, min: 50, max: 300, unit: 'g' },
+        { name: 'Fats', value: 50, min: 20, max: 200, unit: 'g' },
+        { name: 'Carbohydrates', value: 180, min: 50, max: 500, unit: 'g' },
+      ]
+    },
+    'musclegain': {
+      name: 'Muscle Gain',
+      values: [
+        { name: 'Calories', value: 2800, min: 1000, max: 4000, unit: 'kcal' },
+        { name: 'Protein', value: 160, min: 50, max: 300, unit: 'g' },
+        { name: 'Fats', value: 85, min: 20, max: 200, unit: 'g' },
+        { name: 'Carbohydrates', value: 340, min: 50, max: 500, unit: 'g' },
+      ]
+    }
+  };
   
   const [goals, setGoals] = useState([
     { name: 'Calories', value: 2200, min: 1000, max: 4000, unit: 'kcal' },
-    { name: 'Protein', value: 120, min: 50, max: 300, unit: 'g' },
+    { name: 'Protein', value: 80, min: 50, max: 300, unit: 'g' },
     { name: 'Fats', value: 70, min: 20, max: 200, unit: 'g' },
-    { name: 'Carbohydrates', value: 250, min: 50, max: 500, unit: 'g' },
+    { name: 'Carbohydrates', value: 275, min: 50, max: 500, unit: 'g' },
   ]);
+  
+  const applyTemplate = (templateKey: string) => {
+    setSelectedTemplate(templateKey);
+    setGoals(goalTemplates[templateKey as keyof typeof goalTemplates].values);
+  };
   
   const updateGoalValue = (index: number, newValue: number) => {
     const newGoals = [...goals];
@@ -217,13 +312,55 @@ const DailyGoals = () => {
   return (
     <CardBase>
       <CardRow style={{ justifyContent: 'space-between', marginBottom: 12 }}>
-        <Column>
-          <Heading2Text>Daily Goals</Heading2Text>
+        <Column style={{ flex: 1 }}>
+          <CardRow style={{ alignItems: 'center', flexWrap: 'wrap' }}>
+            <Heading2Text>Daily Goals</Heading2Text>
+            {selectedTemplate && !isEditing && (
+              <GoalTemplateLabel>
+                {goalTemplates[selectedTemplate as keyof typeof goalTemplates].name}
+              </GoalTemplateLabel>
+            )}
+          </CardRow>
           <BaseText>Your daily nutritional targets</BaseText>
         </Column>
       </CardRow>
       
       <SmallGap />
+      
+      {isEditing && (
+        <>
+          <BaseText style={{ marginBottom: 8, color: theme.colors.disabledTextThemeResponsive }}>
+            Select template:
+          </BaseText>
+          <TemplateChipsContainer>
+            <TemplateChip 
+              selected={selectedTemplate === 'general'} 
+              onPress={() => applyTemplate('general')}
+            >
+              <TemplateChipText selected={selectedTemplate === 'general'}>
+                🏃 General Health
+              </TemplateChipText>
+            </TemplateChip>
+            <TemplateChip 
+              selected={selectedTemplate === 'weightloss'} 
+              onPress={() => applyTemplate('weightloss')}
+            >
+              <TemplateChipText selected={selectedTemplate === 'weightloss'}>
+                📉 Weight Loss
+              </TemplateChipText>
+            </TemplateChip>
+            <TemplateChip 
+              selected={selectedTemplate === 'musclegain'} 
+              onPress={() => applyTemplate('musclegain')}
+            >
+              <TemplateChipText selected={selectedTemplate === 'musclegain'}>
+                💪 Muscle Gain
+              </TemplateChipText>
+            </TemplateChip>
+          </TemplateChipsContainer>
+          <SmallGap />
+        </>
+      )}
       
       {goals.map((goal, index) => (
         <GoalCard key={index}>
@@ -443,38 +580,36 @@ const Biomarkers = () => {
                   const status = getBiomarkerStatus(marker.value, marker.range, marker.min, marker.max);
                   return (
                     <AddedBiomarkerCard key={marker.logId}>
-                      {/* Top Row: Date left, Remove button right */}
-                      <GoalRow style={{ marginBottom: 8 }}>
-                        <BaseText style={{ fontSize: 12, color: theme.colors.disabledTextThemeResponsive }}>
-                          {formatDate(marker.date)}
-                        </BaseText>
-                        <TrashIconButton onPress={() => removeBiomarker(marker.logId)} style={{ position: 'relative', top: 0, right: 0 }}>
-                          <MaterialIcons name="delete" size={20} color={theme.colors.notification} />
+                      {/* Header Row: Date and Remove Button */}
+                      <LogEntryRow>
+                        <InfoText>
+                          📅 {formatDate(marker.date)}
+                        </InfoText>
+                        <TrashIconButton onPress={() => removeBiomarker(marker.logId)}>
+                          <MaterialIcons name="delete-outline" size={18} color={theme.colors.disabledTextThemeResponsive} />
                         </TrashIconButton>
-                      </GoalRow>
+                      </LogEntryRow>
                       
-                      {/* Bottom Row: Parameter info left, Value and status right */}
-                      <GoalRow style={{ alignItems: 'flex-start' }}>
-                        <Column style={{ flex: 1 }}>
-                          <BaseText style={{ fontSize: 12, color: theme.colors.disabledTextThemeResponsive }}>
-                            Normal: {marker.range} {marker.unit}
-                          </BaseText>
-                          {status !== 'normal' && (
-                            <BaseText style={{ fontSize: 12, color: theme.colors.text, marginTop: 4 }}>
-                              {marker.name}
-                            </BaseText>
-                          )}
-                        </Column>
-                        
-                        <Column style={{ alignItems: 'flex-end' }}>
-                          <Heading2Text style={{ color: theme.colors.primary }}>
-                            {marker.value} {marker.unit}
+                      {/* Value and Status Row */}
+                      <LogEntryRow style={{ alignItems: 'center' }}>
+                        <ReferenceRangeRow style={{ flex: 1 }}>
+                          <Heading2Text style={{ color: theme.colors.primary, fontSize: 24 }}>
+                            {marker.value}
                           </Heading2Text>
+                          <BaseText style={{ fontSize: 13, color: theme.colors.disabledTextThemeResponsive, marginLeft: 4 }}>
+                            {marker.unit}
+                          </BaseText>
+                        </ReferenceRangeRow>
+                        
+                        <ReferenceRangeRow style={{ gap: 8 }}>
+                          <BoldText style={{ fontSize: 13, color: theme.colors.text }}>
+                            {marker.range} {marker.unit}
+                          </BoldText>
                           <StatusBadge status={status}>
                             <StatusText>{status}</StatusText>
                           </StatusBadge>
-                        </Column>
-                      </GoalRow>
+                        </ReferenceRangeRow>
+                      </LogEntryRow>
                     </AddedBiomarkerCard>
                   );
                 })}
