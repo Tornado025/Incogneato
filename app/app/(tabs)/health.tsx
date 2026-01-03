@@ -1,7 +1,7 @@
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import DateTimePicker from '@react-native-community/datetimepicker';
 import Slider from '@react-native-community/slider';
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import styled, { useTheme } from 'styled-components/native';
 import Header from '../../components/Header';
 import { HealthData, HealthDetailsForm } from '../../components/HealthDetailsForm';
@@ -12,6 +12,9 @@ import { Column, LargeGap, MediumGap, ScreenLayout, SmallGap } from '../../compo
 import { ModalWithContent } from '../../components/styles/modal';
 import { Theme } from '../../components/styles/theme';
 import { BaseText, BoldText, Heading1Text, Heading2Text, Heading3Text } from '../../components/styles/typography';
+import { useAuthStore } from '../../store/auth';
+import { useHealthStore } from '../../store/health';
+import { useBiomarkerStore } from '../../store/biomarkers';
 
 const InfoRow = styled.View`
   flex-direction: row;
@@ -64,6 +67,27 @@ const GoalUnit = styled(BaseText)`
   color: ${({ theme }) => theme.colors.disabledTextThemeResponsive};
   font-size: 14px;
   min-width: 40px;
+`;
+
+const DirectionButtonsRow = styled.View`
+  flex-direction: row;
+  gap: 8px;
+  margin-top: 12px;
+`;
+
+const DirectionButton = styled.TouchableOpacity<{ selected: boolean }>`
+  flex: 1;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 2px solid ${({ theme, selected }) => selected ? theme.colors.primary : theme.colors.border};
+  background-color: ${({ theme, selected }) => selected ? theme.colors.primary : theme.colors.card};
+  align-items: center;
+`;
+
+const DirectionButtonText = styled(BaseText)<{ selected: boolean }>`
+  color: ${({ theme, selected }) => selected ? theme.colors.onPrimary : theme.colors.text};
+  font-family: ${({ theme, selected }) => selected ? theme.fonts.bold.fontFamily : theme.fonts.regular.fontFamily};
+  font-size: 13px;
 `;
 
 const TemplateChipsContainer = styled.View`
@@ -206,16 +230,54 @@ const StatusText = styled.Text`
 // Component 1: Health Details (About)
 const HealthDetails = () => {
   const theme = useTheme() as Theme;
+  const { user } = useAuthStore();
+  const { healthProfile, loadHealthProfile, updateHealthProfile } = useHealthStore();
   const [isEditing, setIsEditing] = useState(false);
   
   const [healthData, setHealthData] = useState<HealthData>({
-    age: '28',
-    weight: '72',
-    height: '175',
-    sex: 'Male',
-    activityLevel: 'Moderately Active',
-    healthConditions: 'None',
+    age: '',
+    weight: '',
+    height: '',
+    sex: '',
+    activityLevel: '',
+    healthConditions: '',
   });
+  
+  // Load health profile on mount
+  useEffect(() => {
+    if (user?.id) {
+      loadHealthProfile(user.id);
+    }
+  }, [user?.id]);
+  
+  // Update local state when profile loads from database
+  useEffect(() => {
+    if (healthProfile) {
+      setHealthData({
+        age: healthProfile.age?.toString() || '',
+        weight: healthProfile.weight?.toString() || '',
+        height: healthProfile.height?.toString() || '',
+        sex: healthProfile.sex || '',
+        activityLevel: healthProfile.activity_level || '',
+        healthConditions: healthProfile.health_conditions || '',
+      });
+    }
+  }, [healthProfile]);
+  
+  const handleSaveOrEdit = async () => {
+    if (isEditing && user?.id) {
+      // Save changes to database
+      await updateHealthProfile(user.id, {
+        age: healthData.age ? parseInt(healthData.age) : null,
+        weight: healthData.weight ? parseFloat(healthData.weight) : null,
+        height: healthData.height ? parseFloat(healthData.height) : null,
+        sex: healthData.sex || null,
+        activity_level: healthData.activityLevel || null,
+        health_conditions: healthData.healthConditions || null,
+      });
+    }
+    setIsEditing(!isEditing);
+  };
   
   return (
     <Column>
@@ -229,7 +291,7 @@ const HealthDetails = () => {
       
       <SmallGap />
       
-      <SecondaryButton onPress={() => setIsEditing(!isEditing)}>
+      <SecondaryButton onPress={handleSaveOrEdit}>
         <SecondaryButtonText>{isEditing ? 'Save Changes' : 'Edit Details'}</SecondaryButtonText>
       </SecondaryButton>
     </Column>
@@ -239,6 +301,8 @@ const HealthDetails = () => {
 // Component 2: Daily Goals
 const DailyGoals = () => {
   const theme = useTheme() as Theme;
+  const { user } = useAuthStore();
+  const { dailyGoals: dbGoals, loadDailyGoals, updateDailyGoals } = useHealthStore();
   const [isEditing, setIsEditing] = useState(false);
   const [selectedTemplate, setSelectedTemplate] = useState<string | null>('general');
   
@@ -246,38 +310,73 @@ const DailyGoals = () => {
     'general': {
       name: 'General Health',
       values: [
-        { name: 'Calories', value: 2200, min: 1000, max: 4000, unit: 'kcal' },
-        { name: 'Protein', value: 80, min: 50, max: 300, unit: 'g' },
-        { name: 'Fats', value: 70, min: 20, max: 200, unit: 'g' },
-        { name: 'Carbohydrates', value: 275, min: 50, max: 500, unit: 'g' },
+        { name: 'Calories', value: 2200, min: 1000, max: 4000, unit: 'kcal', type: 'calories', direction: '<=' },
+        { name: 'Protein', value: 80, min: 50, max: 300, unit: 'g', type: 'protein', direction: '>=' },
+        { name: 'Carbohydrates', value: 275, min: 50, max: 500, unit: 'g', type: 'carbs', direction: '<=' },
       ]
     },
     'weightloss': {
       name: 'Weight Loss',
       values: [
-        { name: 'Calories', value: 1800, min: 1000, max: 4000, unit: 'kcal' },
-        { name: 'Protein', value: 120, min: 50, max: 300, unit: 'g' },
-        { name: 'Fats', value: 50, min: 20, max: 200, unit: 'g' },
-        { name: 'Carbohydrates', value: 180, min: 50, max: 500, unit: 'g' },
+        { name: 'Calories', value: 1800, min: 1000, max: 4000, unit: 'kcal', type: 'calories', direction: '<=' },
+        { name: 'Protein', value: 120, min: 50, max: 300, unit: 'g', type: 'protein', direction: '>=' },
+        { name: 'Carbohydrates', value: 180, min: 50, max: 500, unit: 'g', type: 'carbs', direction: '<=' },
       ]
     },
     'musclegain': {
       name: 'Muscle Gain',
       values: [
-        { name: 'Calories', value: 2800, min: 1000, max: 4000, unit: 'kcal' },
-        { name: 'Protein', value: 160, min: 50, max: 300, unit: 'g' },
-        { name: 'Fats', value: 85, min: 20, max: 200, unit: 'g' },
-        { name: 'Carbohydrates', value: 340, min: 50, max: 500, unit: 'g' },
+        { name: 'Calories', value: 2800, min: 1000, max: 4000, unit: 'kcal', type: 'calories', direction: '<=' },
+        { name: 'Protein', value: 160, min: 50, max: 300, unit: 'g', type: 'protein', direction: '>=' },
+        { name: 'Carbohydrates', value: 340, min: 50, max: 500, unit: 'g', type: 'carbs', direction: '<=' },
       ]
     }
   };
   
   const [goals, setGoals] = useState([
-    { name: 'Calories', value: 2200, min: 1000, max: 4000, unit: 'kcal' },
-    { name: 'Protein', value: 80, min: 50, max: 300, unit: 'g' },
-    { name: 'Fats', value: 70, min: 20, max: 200, unit: 'g' },
-    { name: 'Carbohydrates', value: 275, min: 50, max: 500, unit: 'g' },
+    { name: 'Calories', value: 2200, min: 1000, max: 4000, unit: 'kcal', type: 'calories', direction: '<=' as '>=' | '<=' },
+    { name: 'Protein', value: 80, min: 50, max: 300, unit: 'g', type: 'protein', direction: '>=' as '>=' | '<=' },
+    { name: 'Carbohydrates', value: 275, min: 50, max: 500, unit: 'g', type: 'carbs', direction: '<=' as '>=' | '<=' },
   ]);
+  
+  // Load goals on mount
+  useEffect(() => {
+    if (user?.id) {
+      loadDailyGoals(user.id);
+    }
+  }, [user?.id]);
+  
+  // Update local state when goals load from database
+  useEffect(() => {
+    if (dbGoals && dbGoals.length > 0) {
+      const loadedGoals = [
+        { name: 'Calories', value: 2200, min: 1000, max: 4000, unit: 'kcal', type: 'calories', direction: '<=' as '>=' | '<=' },
+        { name: 'Protein', value: 80, min: 50, max: 300, unit: 'g', type: 'protein', direction: '>=' as '>=' | '<=' },
+        { name: 'Carbohydrates', value: 275, min: 50, max: 500, unit: 'g', type: 'carbs', direction: '<=' as '>=' | '<=' },
+      ];
+      
+      dbGoals.forEach(goal => {
+        const index = loadedGoals.findIndex(g => g.type === goal.goal_type);
+        if (index !== -1) {
+          loadedGoals[index] = {
+            ...loadedGoals[index],
+            value: goal.target_value,
+            min: goal.min_value || loadedGoals[index].min,
+            max: goal.max_value || loadedGoals[index].max,
+            direction: goal.goal_direction,
+          };
+        }
+      });
+      
+      setGoals(loadedGoals);
+      
+      // Set template based on loaded goals
+      const firstGoal = dbGoals[0];
+      if (firstGoal?.template_name) {
+        setSelectedTemplate(firstGoal.template_name);
+      }
+    }
+  }, [dbGoals]);
   
   const applyTemplate = (templateKey: string) => {
     setSelectedTemplate(templateKey);
@@ -307,6 +406,30 @@ const DailyGoals = () => {
     const clampedValue = Math.max(newGoals[index].min, Math.min(numValue, newGoals[index].max));
     newGoals[index].value = clampedValue;
     setGoals(newGoals);
+  };
+  
+  const updateGoalDirection = (index: number, direction: '>=' | '<=') => {
+    const newGoals = [...goals];
+    newGoals[index].direction = direction;
+    setGoals(newGoals);
+  };
+  
+  const handleSaveOrEdit = async () => {
+    if (isEditing && user?.id) {
+      // Save changes to database
+      const goalsToSave = goals.map(goal => ({
+        goal_type: goal.type as 'calories' | 'protein' | 'carbs',
+        target_value: goal.value,
+        min_value: goal.min,
+        max_value: goal.max,
+        unit: goal.unit,
+        goal_direction: goal.direction,
+        template_name: selectedTemplate,
+      }));
+      
+      await updateDailyGoals(user.id, goalsToSave);
+    }
+    setIsEditing(!isEditing);
   };
   
   return (
@@ -384,39 +507,59 @@ const DailyGoals = () => {
           </GoalRow>
           
           {isEditing && (
-            <SliderContainer>
-              <Slider
-                style={{ width: '100%', height: 40 }}
-                minimumValue={goal.min}
-                maximumValue={goal.max}
-                value={goal.value}
-                onValueChange={(value) => updateGoalValue(index, value)}
-                minimumTrackTintColor={theme.colors.primary}
-                maximumTrackTintColor={theme.colors.disabled}
-                thumbTintColor={theme.colors.primary}
-              />
-              <SliderValueRow>
-                <GoalInput
-                  value={goal.min.toString()}
-                  onChangeText={(text) => updateGoalLimits(index, text, goal.max.toString())}
-                  keyboardType="numeric"
-                  style={{ width: 60 }}
+            <>
+              <DirectionButtonsRow>
+                <DirectionButton 
+                  selected={goal.direction === '<='}
+                  onPress={() => updateGoalDirection(index, '<=')}
+                >
+                  <DirectionButtonText selected={goal.direction === '<='}>
+                    ≤ Stay Under
+                  </DirectionButtonText>
+                </DirectionButton>
+                <DirectionButton 
+                  selected={goal.direction === '>='}
+                  onPress={() => updateGoalDirection(index, '>=')}
+                >
+                  <DirectionButtonText selected={goal.direction === '>='}>
+                    ≥ Meet or Exceed
+                  </DirectionButtonText>
+                </DirectionButton>
+              </DirectionButtonsRow>
+              <SliderContainer>
+                <Slider
+                  style={{ width: '100%', height: 40 }}
+                  minimumValue={goal.min}
+                  maximumValue={goal.max}
+                  value={goal.value}
+                  onValueChange={(value) => updateGoalValue(index, value)}
+                  minimumTrackTintColor={theme.colors.primary}
+                  maximumTrackTintColor={theme.colors.disabled}
+                  thumbTintColor={theme.colors.primary}
                 />
-                <GoalInput
-                  value={goal.max.toString()}
-                  onChangeText={(text) => updateGoalLimits(index, goal.min.toString(), text)}
-                  keyboardType="numeric"
-                  style={{ width: 60 }}
-                />
-              </SliderValueRow>
-            </SliderContainer>
+                <SliderValueRow>
+                  <GoalInput
+                    value={goal.min.toString()}
+                    onChangeText={(text) => updateGoalLimits(index, text, goal.max.toString())}
+                    keyboardType="numeric"
+                    style={{ width: 60 }}
+                  />
+                  <GoalInput
+                    value={goal.max.toString()}
+                    onChangeText={(text) => updateGoalLimits(index, goal.min.toString(), text)}
+                    keyboardType="numeric"
+                    style={{ width: 60 }}
+                  />
+                </SliderValueRow>
+              </SliderContainer>
+            </>
           )}
         </GoalCard>
       ))}
       
       <SmallGap />
       
-      <SecondaryButton onPress={() => setIsEditing(!isEditing)}>
+      <SecondaryButton onPress={handleSaveOrEdit}>
         <SecondaryButtonText>{isEditing ? 'Save Changes' : 'Edit Goals'}</SecondaryButtonText>
       </SecondaryButton>
     </CardBase>
@@ -426,6 +569,8 @@ const DailyGoals = () => {
 // Component 3: Biomarkers
 const Biomarkers = () => {
   const theme = useTheme() as Theme;
+  const { user } = useAuthStore();
+  const { biomarkers: dbBiomarkers, loadBiomarkers, addBiomarker, deleteBiomarker } = useBiomarkerStore();
   const [showModal, setShowModal] = useState(false);
   const [showDatePicker, setShowDatePicker] = useState(false);
   const [selectedDate, setSelectedDate] = useState(new Date());
@@ -439,17 +584,13 @@ const Biomarkers = () => {
     unit: string;
     range: string;
   } | null>(null);
-  const [addedBiomarkers, setAddedBiomarkers] = useState<{
-    logId: string;
-    id: string;
-    name: string;
-    value: number;
-    min: number;
-    max: number;
-    unit: string;
-    range: string;
-    date: Date;
-  }[]>([]);
+  
+  // Load biomarkers on mount
+  useEffect(() => {
+    if (user?.id) {
+      loadBiomarkers(user.id);
+    }
+  }, [user?.id]);
   
   const availableBiomarkers = [
     { id: 'blood-sugar', name: 'Blood Sugar', unit: 'mg/dL', range: '70-100', min: 50, max: 200, defaultValue: 95 },
@@ -475,16 +616,26 @@ const Biomarkers = () => {
     setShowModal(true);
   };
   
-  const saveBiomarker = () => {
-    if (!editingBiomarker) return;
+  const saveBiomarker = async () => {
+    if (!editingBiomarker || !user?.id) return;
     
-    // Always add as new log entry with unique ID
-    const newEntry = {
-      ...editingBiomarker,
-      logId: `${editingBiomarker.id}-${selectedDate.getTime()}`,
-      date: selectedDate,
-    };
-    setAddedBiomarkers([...addedBiomarkers, newEntry]);
+    const logDate = selectedDate.toISOString().split('T')[0];
+    const biomarkerId = `${editingBiomarker.id}-${Date.now()}`;
+    
+    await addBiomarker({
+      id: biomarkerId,
+      user_id: user.id,
+      biomarker_type: editingBiomarker.id,
+      biomarker_name: editingBiomarker.name,
+      value: editingBiomarker.value,
+      unit: editingBiomarker.unit,
+      reference_range: editingBiomarker.range,
+      min_value: editingBiomarker.min,
+      max_value: editingBiomarker.max,
+      log_date: logDate,
+      status: null,
+      notes: null,
+    });
     
     setShowModal(false);
     setEditingBiomarker(null);
@@ -500,8 +651,8 @@ const Biomarkers = () => {
     }
   };
   
-  const removeBiomarker = (logId: string) => {
-    setAddedBiomarkers(addedBiomarkers.filter(b => b.logId !== logId));
+  const removeBiomarker = async (id: string) => {
+    await deleteBiomarker(id);
   };
   
   const formatDate = (date: Date) => {
@@ -559,33 +710,33 @@ const Biomarkers = () => {
         </BiomarkerGrid>
         <SmallGap />
         
-        {addedBiomarkers.length === 0 && (
+        {dbBiomarkers.length === 0 && (
           <BaseText style={{ textAlign: 'center', color: theme.colors.disabledTextThemeResponsive }}>
             No biomarker logs yet. Add one above.
           </BaseText>
         )}
         
         {Object.entries(
-          addedBiomarkers.reduce((acc, marker) => {
-            if (!acc[marker.name]) acc[marker.name] = [];
-            acc[marker.name].push(marker);
+          dbBiomarkers.reduce((acc, marker) => {
+            if (!acc[marker.biomarker_name]) acc[marker.biomarker_name] = [];
+            acc[marker.biomarker_name].push(marker);
             return acc;
-          }, {} as Record<string, typeof addedBiomarkers>)
+          }, {} as Record<string, typeof dbBiomarkers>)
         ).map(([biomarkerName, markers]) => (
           <Column key={biomarkerName}>
             {markers.length > 0 && (
               <>
                 <Heading3Text style={{ marginTop: 12, marginBottom: 8 }}>{biomarkerName}</Heading3Text>
-                {markers.sort((a, b) => b.date.getTime() - a.date.getTime()).map((marker) => {
-                  const status = getBiomarkerStatus(marker.value, marker.range, marker.min, marker.max);
+                {markers.sort((a, b) => new Date(b.log_date).getTime() - new Date(a.log_date).getTime()).map((marker) => {
+                  const status = getBiomarkerStatus(marker.value, marker.reference_range || '', 0, 1000);
                   return (
-                    <AddedBiomarkerCard key={marker.logId}>
+                    <AddedBiomarkerCard key={marker.id}>
                       {/* Header Row: Date and Remove Button */}
                       <LogEntryRow>
                         <InfoText>
-                          📅 {formatDate(marker.date)}
+                          📅 {formatDate(new Date(marker.log_date))}
                         </InfoText>
-                        <TrashIconButton onPress={() => removeBiomarker(marker.logId)}>
+                        <TrashIconButton onPress={() => removeBiomarker(marker.id!)}>
                           <MaterialIcons name="delete-outline" size={18} color={theme.colors.disabledTextThemeResponsive} />
                         </TrashIconButton>
                       </LogEntryRow>
@@ -603,7 +754,7 @@ const Biomarkers = () => {
                         
                         <ReferenceRangeRow style={{ gap: 8 }}>
                           <BoldText style={{ fontSize: 13, color: theme.colors.text }}>
-                            {marker.range} {marker.unit}
+                            {marker.reference_range} {marker.unit}
                           </BoldText>
                           <StatusBadge status={status}>
                             <StatusText>{status}</StatusText>

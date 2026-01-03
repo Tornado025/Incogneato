@@ -1,13 +1,19 @@
-import React, { useMemo, useState } from "react"
+import React, { useEffect, useMemo, useState } from "react"
+import { useRouter } from "expo-router"
 import styled from "styled-components/native"
+import MaterialIcons from "@expo/vector-icons/MaterialIcons"
 import DateSelector from "../../components/DateSelector"
 import FoodCamera from "../../components/FoodCamera"
 import Header from "../../components/Header"
-import { SecondaryButton, SecondaryButtonText } from "../../components/styles/button"
 import { CardBase } from "../../components/styles/card"
 import { Column, MediumGap, Row, ScreenLayout, SmallGap } from "../../components/styles/layouts"
 import { BaseText, BoldText, Heading1Text, Heading2Text, LabelText } from "../../components/styles/typography"
 import { useAuthStore } from "../../store/auth"
+import { useMealStore } from "../../store/meals"
+import { useHealthStore } from "../../store/health"
+import { usePrivacyStore } from "../../store/privacy"
+import { CameraCapturedPicture } from "expo-camera/build/Camera.types"
+import { makeApiCall } from "../../utils/api"
 
 const GreetingText = styled(Heading1Text)`
 	font-size: 16px;
@@ -41,27 +47,35 @@ const StatGoal = styled(BoldText)`
 const MealTime = styled(BaseText)`
 	font-size: 14px;
 	color: ${({ theme }) => theme.colors.disabledText};
+	text-align: center;
 `
 
-const MealRow = styled(Column)`
+const MealRow = styled(Row)`
 	padding: 12px 0;
 	border-bottom-width: 1px;
 	border-bottom-color: ${({ theme }) => theme.colors.border};
 	justify-content: space-between;
-	align-items: flex-start;
+	align-items: center;
 	width: 100%;
-    gap: 8px;
+	gap: 8px;
 `
 
 const MealDetails = styled(Column)`
-	flex-shrink: 0;
-	align-items: flex-start;
-    width: 50%;
+	flex: 1;
+	align-items: center;
+	gap: 4px;
 `
 
-const MealInfo = styled(Row)`
-	gap: 16px;
-	flex-shrink: 0;
+const MealInfo = styled(Column)`
+	gap: 4px;
+	flex: 1;
+	align-items: center;
+`
+
+const EditMealButton = styled.TouchableOpacity`
+	padding: 8px;
+	border-radius: 8px;
+	background-color: ${({ theme }) => theme.colors.surface};
 `
 
 const MealStat = styled(BaseText)`
@@ -83,9 +97,12 @@ const InputButtonText = styled(BaseText)`
 `
 
 export default function HomeScreen() {
-	const { user, signOut } = useAuthStore()
+	const router = useRouter()
+	const { user } = useAuthStore()
+	const { meals, dailyStats, selectedDate, setSelectedDate, loadMeals, addMeal } = useMealStore()
+	const { dailyGoals, loadDailyGoals } = useHealthStore()
+	const { privacyMode, loadPrivacySettings } = usePrivacyStore()
 	const [showCamera, setShowCamera] = useState(false)
-	const [selectedDate, setSelectedDate] = useState(new Date())
 
 	const greeting = useMemo(() => {
 		const hour = new Date().getHours()
@@ -94,48 +111,114 @@ export default function HomeScreen() {
 		return "Good Evening"
 	}, [])
 
-	// Dummy data for today's meals
-	const meals = [
-		{ time: "8:30 AM", name: "Idli", calories: 420, carbs: 52, protein: 18 },
-		{ time: "12:45 PM", name: "Biriyani", calories: 680, carbs: 72, protein: 42 },
-		{ time: "3:00 PM", name: "Burrito", calories: 150, carbs: 20, protein: 5 },
-	]
+	// Load meals when user or date changes
+	useEffect(() => {
+		if (user?.id) {
+			loadMeals(user.id, selectedDate)
+			loadDailyGoals(user.id)
+			loadPrivacySettings(user.id)
+		}
+	}, [user?.id, selectedDate])
 
-	const dailyStats = {
-		calories: { current: 1250, goal: 2000 },
-		carbs: { current: 144, goal: 250 },
-		protein: { current: 65, goal: 150 },
+	// Calculate goals from dailyGoals
+	const goalsMap = useMemo(() => {
+		const map: Record<string, number> = {}
+		dailyGoals.forEach((goal) => {
+			map[goal.goal_type] = goal.target_value
+		})
+		return map
+	}, [dailyGoals])
+
+	const dailyStatsDisplay = {
+		calories: { current: Math.round(dailyStats.total_calories), goal: goalsMap.calories || 2000 },
+		carbs: { current: Math.round(dailyStats.total_carbs), goal: goalsMap.carbs || 250 },
+		protein: { current: Math.round(dailyStats.total_protein), goal: goalsMap.protein || 150 },
 	}
 
 	const handleAddImage = () => {
 		setShowCamera(true)
 	}
 
-	const handleCapture = (photo: any) => {
-		console.log("Photo captured:", photo)
+	const [isAnalyzing, setIsAnalyzing] = useState(false) // Add a loading state
+
+	const handleCapture = async (photo: CameraCapturedPicture) => {
 		setShowCamera(false)
-		// TODO: Process the photo and extract nutrition info
+		setIsAnalyzing(true)
+
+		if (!user?.id) {
+			setIsAnalyzing(false)
+			return
+		}
+
+		try {
+			const base64Image = photo.base64
+
+			// Use centralized API utility that checks privacy mode and logs requests
+			const stats = await makeApiCall(
+				{
+					userId: user.id,
+					privacyMode,
+					endpoint: "https://dtl-api.d.p.ranjithrd.in/api/v1/stats",
+					requestData: { image: "base64_image_data" }, // Don't log full image
+					apiType: "scan-food",
+				},
+				async () => {
+					const response = await fetch("https://dtl-api.d.p.ranjithrd.in/api/v1/stats", {
+						method: "POST",
+						headers: {
+							"Content-Type": "application/json",
+						},
+						body: JSON.stringify({
+							image: base64Image,
+						}),
+					})
+
+					if (!response.ok) {
+						const error = await response.json()
+						throw new Error(error.detail || "Server error")
+					}
+
+					return await response.json()
+				}
+			)
+
+			if (stats) {
+				await addMeal({
+					id: `meal_${Date.now()}`,
+					user_id: user.id,
+					name: stats.name,
+					calories: stats.calories,
+					carbs: stats.carbs,
+					protein: stats.protein,
+					fats: stats.fats || 0,
+					image_uri: photo.uri,
+					meal_date: selectedDate.toISOString().split("T")[0],
+					meal_time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false }),
+					notes: "AI Generated",
+				})
+			}
+		} catch (error) {
+			console.error("AI Error:", error)
+			alert("Error analyzing image: " + (error instanceof Error ? error.message : "Unknown error"))
+		} finally {
+			setIsAnalyzing(false)
+		}
 	}
 
 	const handleAddText = () => {
-		// TODO: Implement text input
-		console.log("Add text")
+		router.push("/add-meal")
 	}
-
+	const handleEditMeal = (mealId: string) => {
+		// Navigate to edit meal screen with meal ID
+		router.push(`/edit-meal?id=${mealId}`)
+	}
 	return (
 		<>
-			<FoodCamera
-				visible={showCamera}
-				onCapture={handleCapture}
-				onCancel={() => setShowCamera(false)}
-			/>
+			<FoodCamera visible={showCamera} onCapture={handleCapture} onCancel={() => setShowCamera(false)} />
 			<Header title="Home" isHomeScreen={true} />
 			<ScreenLayout>
 				<Column>
-					<GreetingText>
-						{greeting}
-						{user ? `, ${user.name}` : ""}!
-					</GreetingText>
+					<GreetingText>{greeting}!</GreetingText>
 
 					<SmallGap />
 
@@ -162,18 +245,18 @@ export default function HomeScreen() {
 						<Row>
 							<StatContainer>
 								<StatLabel>Calories</StatLabel>
-								<StatValue>{dailyStats.calories.current}</StatValue>
-								<StatGoal>/ {dailyStats.calories.goal}</StatGoal>
+								<StatValue>{dailyStatsDisplay.calories.current}</StatValue>
+								<StatGoal>/ {dailyStatsDisplay.calories.goal}</StatGoal>
 							</StatContainer>
 							<StatContainer>
 								<StatLabel>Carbs</StatLabel>
-								<StatValue>{dailyStats.carbs.current}g</StatValue>
-								<StatGoal>/ {dailyStats.carbs.goal}g</StatGoal>
+								<StatValue>{dailyStatsDisplay.carbs.current}g</StatValue>
+								<StatGoal>/ {dailyStatsDisplay.carbs.goal}g</StatGoal>
 							</StatContainer>
 							<StatContainer>
 								<StatLabel>Protein</StatLabel>
-								<StatValue>{dailyStats.protein.current}g</StatValue>
-								<StatGoal>/ {dailyStats.protein.goal}g</StatGoal>
+								<StatValue>{dailyStatsDisplay.protein.current}g</StatValue>
+								<StatGoal>/ {dailyStatsDisplay.protein.goal}g</StatGoal>
 							</StatContainer>
 						</Row>
 					</CardBase>
@@ -190,28 +273,24 @@ export default function HomeScreen() {
 						</Row>
 						<SmallGap />
 						{meals.map((meal, index) => (
-							<MealRow key={index}>
+							<MealRow key={meal.id || index}>
 								<MealDetails>
-									<BoldText>{meal.name}</BoldText>
-									<MealTime>{meal.time}</MealTime>
+									<BoldText style={{ textAlign: "center" }}>{meal.name}</BoldText>
+									<MealTime>{meal.meal_time}</MealTime>
 								</MealDetails>
 								<MealInfo>
-									<MealStat>{meal.calories} cal</MealStat>
-									<MealStat>{meal.carbs}g carbs</MealStat>
-									<MealStat>{meal.protein}g protein</MealStat>
+									<MealStat style={{ textAlign: "center" }}>{Math.round(meal.calories)} cal</MealStat>
+									<MealStat style={{ textAlign: "center" }}>{Math.round(meal.carbs)}g carbs</MealStat>
+									<MealStat style={{ textAlign: "center" }}>
+										{Math.round(meal.protein)}g protein
+									</MealStat>
 								</MealInfo>
+								<EditMealButton onPress={() => handleEditMeal(meal.id)}>
+									<MaterialIcons name="edit" size={20} color="#2196F3" />
+								</EditMealButton>
 							</MealRow>
 						))}
 					</CardBase>
-
-					{user && (
-						<>
-							<MediumGap />
-							<SecondaryButton onPress={signOut}>
-								<SecondaryButtonText>Sign Out</SecondaryButtonText>
-							</SecondaryButton>
-						</>
-					)}
 				</Column>
 			</ScreenLayout>
 		</>

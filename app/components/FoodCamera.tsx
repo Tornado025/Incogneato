@@ -1,5 +1,5 @@
 import { MaterialIcons } from "@expo/vector-icons"
-import { CameraView, useCameraPermissions } from "expo-camera"
+import { CameraCapturedPicture, CameraView, useCameraPermissions } from "expo-camera"
 import { useCallback, useMemo, useRef, useState } from "react"
 import { StyleSheet, TouchableOpacity, View } from "react-native"
 import { Gesture, GestureDetector } from "react-native-gesture-handler"
@@ -72,7 +72,7 @@ export default function FoodCamera({
 	onCancel,
 }: {
 	visible: boolean
-	onCapture: (photo: any) => void
+	onCapture: (photo: CameraCapturedPicture) => void
 	onCancel: () => void
 }) {
 	const [facing, setFacing] = useState<"front" | "back">("back")
@@ -110,7 +110,9 @@ export default function FoodCamera({
 
 	const takePicture = async () => {
 		if (cameraRef.current) {
-			const photo = await cameraRef.current.takePictureAsync()
+			const photo = await cameraRef.current.takePictureAsync({
+				base64: true,
+			})
 			onCapture(photo)
 		}
 	}

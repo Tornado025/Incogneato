@@ -4,7 +4,7 @@ import styled, { useTheme } from 'styled-components/native';
 import { Theme } from './styles/theme';
 import { BaseText } from './styles/typography';
 
-export type PrivacyMode = 'analytics' | 'marketing' | 'notifications';
+export type PrivacyMode = 'green' | 'yellow' | 'red';
 
 interface PrivacyModeToggleProps {
   activeMode: PrivacyMode;
@@ -43,8 +43,8 @@ export default function PrivacyModeToggle({
     <>
       <ToggleRow>
         <Switch
-          value={activeMode === "analytics"}
-          onValueChange={() => handleToggle("analytics")}
+          value={activeMode === "red"}
+          onValueChange={() => handleToggle("red")}
           trackColor={{ true: theme.colors.primary }}
         />
         {stackDescription ? (
@@ -62,8 +62,8 @@ export default function PrivacyModeToggle({
 
       <ToggleRow>
         <Switch
-          value={activeMode === "marketing"}
-          onValueChange={() => handleToggle("marketing")}
+          value={activeMode === "yellow"}
+          onValueChange={() => handleToggle("yellow")}
           trackColor={{ true: theme.colors.primary }}
         />
         {stackDescription ? (
@@ -81,8 +81,8 @@ export default function PrivacyModeToggle({
 
       <ToggleRow>
         <Switch
-          value={activeMode === "notifications"}
-          onValueChange={() => handleToggle("notifications")}
+          value={activeMode === "green"}
+          onValueChange={() => handleToggle("green")}
           trackColor={{ true: theme.colors.primary }}
         />
         {stackDescription ? (

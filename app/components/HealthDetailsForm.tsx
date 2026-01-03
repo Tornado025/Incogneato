@@ -261,12 +261,15 @@ export const HealthDetailsForm: React.FC<HealthDetailsFormProps> = ({
         )}
       </InfoRow>
       
-      <InfoRow style={{ borderBottomWidth: 0 }}>
+      <InfoRow style={{ borderBottomWidth: 0, alignItems: 'flex-start' }}>
         <InfoLabel>Health Conditions</InfoLabel>
         {isEditing ? (
           <GoalInput
             value={healthData.healthConditions}
             onChangeText={(text) => setHealthData({ ...healthData, healthConditions: text })}
+            multiline={true}
+            numberOfLines={4}
+            style={{ height: 80, textAlignVertical: 'top', paddingTop: 8 }}
           />
         ) : (
           <InfoValue>{healthData.healthConditions}</InfoValue>

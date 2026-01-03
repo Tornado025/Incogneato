@@ -20,6 +20,7 @@ import { ThemeProvider } from "styled-components/native"
 import { DarkTheme, LightTheme } from "@/components/styles/theme"
 import { useColorScheme } from "@/hooks/use-color-scheme"
 import { GestureHandlerRootView } from "react-native-gesture-handler"
+import { loadDatabaseOnAppStart } from "@/db/db"
 
 SplashScreen.preventAutoHideAsync()
 
@@ -39,6 +40,11 @@ export default function RootLayout() {
 	})
 
 	useEffect(() => {
+		// Initialize database on app start
+		loadDatabaseOnAppStart()
+	}, [])
+
+	useEffect(() => {
 		if (fontsLoaded) {
 			SplashScreen.hideAsync()
 		}
@@ -55,6 +61,8 @@ export default function RootLayout() {
 					<Stack>
 						<Stack.Screen name="signup" options={{ headerShown: false }} />
 						<Stack.Screen name="(tabs)" options={{ headerShown: false }} />
+						<Stack.Screen name="add-meal" options={{ headerShown: false }} />
+						<Stack.Screen name="edit-meal" options={{ headerShown: false }} />
 						<Stack.Screen name="modal" options={{ presentation: "modal", title: "Modal" }} />
 					</Stack>
 					<StatusBar style="auto" />

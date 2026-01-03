@@ -1,11 +1,24 @@
-import React, { useMemo, useState } from 'react';
-import { Alert, Dimensions } from 'react-native';
-import { LineChart } from 'react-native-chart-kit';
-import styled, { useTheme } from 'styled-components/native';
+import React, { useEffect, useMemo, useState, useCallback } from 'react';
+import { Alert, TouchableOpacity } from 'react-native';
+import * as Print from 'expo-print';
+import * as Sharing from 'expo-sharing';
+import * as SC from 'styled-components/native';
+import Markdown from 'react-native-markdown-display';
 import Header from '../../components/Header';
 import { CardBase } from '../../components/styles/card';
 import { Column, LargeGap, MediumGap, ScreenLayout } from '../../components/styles/layouts';
 import { BaseText, Heading1Text, Heading2Text } from '../../components/styles/typography';
+import { useAuthStore } from '../../store/auth';
+import { useHealthStore } from '../../store/health';
+import { usePrivacyStore } from '../../store/privacy';
+import { getMealsByDateRange } from '../../db/meals';
+import { getStreakSummary } from '../../db/streaks';
+import { getBiomarkersByUser } from '../../db/biomarkers';
+import { Meal, StreakSummary, Biomarker } from '../../db/types';
+import { makeApiCall, isApiAllowed } from '../../utils/api';
+
+const styled = (SC as any).default ?? (SC as any);
+const { useTheme } = SC;
 
 /**
  * Lightweight Analysis screen
@@ -23,7 +36,85 @@ const ChartArea = styled.View`
   justify-content: center;
   align-items: stretch;
   width: 100%;
+  padding-top: 16px;
+  padding-bottom: 12px;
 `;
+
+const ChartRow = styled.View`
+  flex-direction: row;
+  align-items: center;
+  width: 100%;
+  position: relative; /* allow absolute positioned avg badge inside */
+`;
+
+const YAxisTitle = styled.View`
+  width: 44px;
+  align-items: center;
+  justify-content: space-between;
+  height: 140px;
+  padding-top: 6px;
+  padding-bottom: 6px;
+`;
+
+const XAxisTitle = styled.Text`
+  text-align: center;
+  font-size: 13px;
+  color: ${({ theme }) => theme.colors.text};
+`;
+
+// Weekly bar chart styles
+const BarsScroll = styled.ScrollView.attrs({ horizontal: true, showsHorizontalScrollIndicator: false })`
+  width: 100%;
+`;
+
+const BarsWrapper = styled.View`
+  flex-direction: row;
+  align-items: flex-end;
+  padding: 8px 6px;
+`;
+
+const YearlyBarsContainer = styled.View`
+  width: 100%;
+  height: 132px; /* slightly reduced to keep rounded bars inside */
+  justify-content: flex-end;
+  overflow: hidden;
+  padding-top: 6px;
+`;
+
+const BarItem = styled(TouchableOpacity)`
+  width: 36px;
+  margin-right: 12px;
+  align-items: center;
+`;
+
+const BarFill = styled.View<{ height: number; color: string }>`
+  width: 100%;
+  height: ${(p) => p.height}px;
+  max-height: 100%;
+  background-color: ${(p) => p.color};
+  border-radius: 12px;
+`;
+
+const BarLabel = styled.Text`
+  margin-top: 6px;
+  font-size: 12px;
+  color: ${({ theme }) => theme.colors.text};
+`;
+
+const AvgBadge = styled.View`
+  position: absolute;
+  top: 6px;
+  right: 8px;
+  background-color: ${({ theme }) => theme.colors.surface};
+  padding: 6px 10px;
+  border-radius: 999px;
+`;
+
+const AvgBadgeText = styled.Text`
+  color: ${({ theme }) => theme.colors.text};
+  font-size: 13px;
+  font-weight: 600;
+`; 
 
 const SelectorRow = styled.View`
   flex-direction: row;
@@ -61,32 +152,8 @@ const StreakNumber = styled.Text`
   color: ${({ theme }) => theme.colors.primary};
 `;
 
-const SmallBarRow = styled.View`
-  margin-top: 8px;
-`;
 
-const SmallBarLabelRow = styled.View`
-  flex-direction: row;
-  justify-content: space-between;
-  align-items: center;
-`;
-
-const SmallBar = styled.View`
-  height: 12px;
-  background-color: ${({ theme }) => theme.colors.border};
-  border-radius: 6px;
-  overflow: hidden;
-  width: 100%;
-  margin-top: 6px;
-`;
-
-const SmallBarFill = styled.View<{ ratio: number }>`
-  height: 100%;
-  width: ${(p) => `${Math.max(0, Math.min(100, Math.round(p.ratio * 100)))}%`};
-  background-color: ${({ theme }) => theme.colors.primary};
-`;
-
-const ExportButton = styled.TouchableOpacity.attrs<{ disabled?: boolean }>(() => ({
+const ExportButton = styled.TouchableOpacity.attrs(() => ({
   activeOpacity: 0.85,
 }))<{ disabled?: boolean }>`
   padding: 8px 14px;
@@ -114,6 +181,18 @@ const PrivacyBanner = styled.View`
   background-color: ${({ theme }) => theme.colors.surface};
 `;
 
+const SuggestionsCard = styled(CardBase)``;
+
+const LoadingText = styled.Text`
+  color: ${({ theme }) => theme.colors.text};
+  font-style: italic;
+`;
+
+const SuggestionsText = styled.Text`
+  color: ${({ theme }) => theme.colors.text};
+  line-height: 22px;
+`;
+
 const MetricValue = styled.Text`
   font-family: ${({ theme }) => theme.fonts.bold.fontFamily};
   font-size: 18px;
@@ -122,8 +201,6 @@ const MetricValue = styled.Text`
 `;
 
 /* ---------------------- Types & helpers ---------------------- */
-
-type PrivacyMode = 'green' | 'yellow' | 'red';
 
 type Target = {
   calories: number;
@@ -142,40 +219,6 @@ type DailyEntry = {
  * Calculate streaks: returns current & best streak and per-day boolean map.
  * Day counts only if all selected goals are satisfied.
  */
-function calculateStreaks(
-  entries: DailyEntry[],
-  targets: Target,
-  selectedGoals = { calories: true, protein: true, carbs: true },
-) {
-  const sorted = [...entries].sort((a, b) => a.date.localeCompare(b.date));
-  const map = sorted.map((e) => {
-    const metCalories = !selectedGoals.calories || e.calories <= targets.calories;
-    const metProtein = !selectedGoals.protein || e.protein >= targets.protein;
-    const metCarbs = !selectedGoals.carbs || e.carbs <= targets.carbs;
-    const metAll = metCalories && metProtein && metCarbs;
-    return { date: e.date, metAll };
-  });
-
-  let best = 0;
-  let run = 0;
-  for (const d of map) {
-    if (d.metAll) {
-      run += 1;
-      best = Math.max(best, run);
-    } else {
-      run = 0;
-    }
-  }
-
-  // current streak = consecutive metAll days at the end
-  let current = 0;
-  for (let i = map.length - 1; i >= 0; i--) {
-    if (map[i].metAll) current++;
-    else break;
-  }
-
-  return { currentStreak: current, bestStreak: best, dayMap: map };
-}
 
 /**
  * Simple aggregator for last N days or months.
@@ -232,39 +275,179 @@ function aggregateRange(entries: DailyEntry[], targets: Target, range: 'weekly' 
   }
 }
 
-/* ---------------------- Mock data (replace with real app data) ---------------------- */
-
-/* Replace these local mock values with real context/store values in your app */
-const mockTargets: Target = { calories: 2200, protein: 75, carbs: 300 };
-const mockDailyEntries: DailyEntry[] = (() => {
-  // generate last 14 days of mock data
-  const arr: DailyEntry[] = [];
-  const now = new Date();
-  for (let i = 0; i < 40; i++) {
-    const d = new Date(now);
-    d.setDate(now.getDate() - i);
-    arr.push({
-      date: d.toISOString().split('T')[0],
-      calories: 1800 + (i % 5) * 120,
-      protein: 60 + (i % 7) * 5,
-      carbs: 220 + (i % 6) * 10,
-    });
-  }
-  return arr;
-})();
-
 /* ---------------------- Main component ---------------------- */
 
 export default function AnalysisScreen() {
-  // Replace with actual privacy mode from your store/context
-  const [privacyMode] = useState<PrivacyMode>('green'); // 'green'|'yellow'|'red'
+  const { user } = useAuthStore();
+  const { dailyGoals, loadDailyGoals } = useHealthStore();
+  const { privacyMode, loadPrivacySettings } = usePrivacyStore();
   const [timeRange, setTimeRange] = useState<'weekly' | 'monthly' | 'yearly'>('weekly');
+  const [meals, setMeals] = useState<Meal[]>([]);
+  const [streakData, setStreakData] = useState<StreakSummary>({ current_streak: 0, best_streak: 0 });
+  const [suggestions, setSuggestions] = useState<string | null>(null);
+  const [loadingSuggestions, setLoadingSuggestions] = useState(false);
 
-  // Replace with real data from context/store
-  const dailyEntries = mockDailyEntries;
-  const targets = mockTargets;
+  const fetchSuggestions = useCallback(async () => {
+    if (!user?.id || !isApiAllowed(privacyMode, 'suggestions')) {
+      return;
+    }
 
-  const streaks = useMemo(() => calculateStreaks(dailyEntries, targets), [dailyEntries, targets]);
+    try {
+      setLoadingSuggestions(true);
+
+      // Get last 7 days of meals
+      const now = new Date();
+      const sevenDaysAgo = new Date(now);
+      sevenDaysAgo.setDate(now.getDate() - 7);
+      const startDateStr = sevenDaysAgo.toISOString().split('T')[0];
+      const endDateStr = now.toISOString().split('T')[0];
+      const recentMeals = await getMealsByDateRange(user.id, startDateStr, endDateStr);
+
+      // Get 2 most recent biomarkers per type
+      const allBiomarkers = await getBiomarkersByUser(user.id);
+      const biomarkersByType = allBiomarkers.reduce((acc, bio) => {
+        if (!acc[bio.type]) acc[bio.type] = [];
+        acc[bio.type].push(bio);
+        return acc;
+      }, {} as Record<string, Biomarker[]>);
+
+      const recentBiomarkers: Biomarker[] = [];
+      Object.values(biomarkersByType).forEach(bioList => {
+        const sorted = bioList.sort((a, b) => 
+          new Date(b.date).getTime() - new Date(a.date).getTime()
+        );
+        recentBiomarkers.push(...sorted.slice(0, 2));
+      });
+
+      // Prepare request payload
+      const requestPayload = {
+        meals: recentMeals.map(m => ({
+          name: m.name,
+          calories: m.calories,
+          protein: m.protein,
+          carbs: m.carbs,
+          date: m.date,
+        })),
+        biomarkers: recentBiomarkers.map(b => ({
+          type: b.type,
+          value: b.value,
+          unit: b.unit,
+          date: b.date,
+        })),
+      };
+
+      // Call suggestions API
+      const response = await makeApiCall<{ suggestions: string }>(
+        {
+          userId: user.id,
+          privacyMode,
+          endpoint: 'https://dtl-api.d.p.ranjithrd.in/api/v1/suggestions',
+          requestData: requestPayload,
+          apiType: 'suggestions',
+        },
+        async () => {
+          const apiResponse = await fetch('https://dtl-api.d.p.ranjithrd.in/api/v1/suggestions', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify(requestPayload),
+          });
+
+          if (!apiResponse.ok) {
+            const error = await apiResponse.json();
+            throw new Error(error.detail || 'Server error');
+          }
+
+          return await apiResponse.json();
+        }
+      );
+
+      if (response?.suggestions) {
+        setSuggestions(response.suggestions);
+      }
+    } catch (error) {
+      console.error('Failed to fetch suggestions:', error);
+      setSuggestions(null);
+    } finally {
+      setLoadingSuggestions(false);
+    }
+  }, [user?.id, privacyMode]);
+
+  const loadMealsForAnalysis = useCallback(async () => {
+    if (!user?.id) return;
+    
+    try {
+      const now = new Date();
+      const daysBack = timeRange === 'weekly' ? 7 : timeRange === 'monthly' ? 30 : 365;
+      const startDate = new Date(now);
+      startDate.setDate(now.getDate() - daysBack);
+      
+      const startDateStr = startDate.toISOString().split('T')[0];
+      const endDateStr = now.toISOString().split('T')[0];
+      
+      const mealsData = await getMealsByDateRange(user.id, startDateStr, endDateStr);
+      setMeals(mealsData);
+    } catch (error) {
+      console.error('Failed to load meals for analysis:', error);
+    }
+  }, [user?.id, timeRange]);
+
+  // Load user data on mount
+  useEffect(() => {
+    if (user?.id) {
+      loadDailyGoals(user.id);
+      loadPrivacySettings(user.id);
+      loadMealsForAnalysis();
+      
+      // Load streak data
+      getStreakSummary(user.id).then(setStreakData).catch(err => {
+        console.error('Failed to load streak data:', err);
+      });
+
+      // Fetch AI suggestions
+      fetchSuggestions();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user?.id, timeRange, loadDailyGoals, loadPrivacySettings, loadMealsForAnalysis]);
+
+  // Convert database meals to daily entries
+  const dailyEntries = useMemo(() => {
+    const entriesMap: Record<string, DailyEntry> = {};
+    
+    meals.forEach(meal => {
+      if (!entriesMap[meal.meal_date]) {
+        entriesMap[meal.meal_date] = {
+          date: meal.meal_date,
+          calories: 0,
+          protein: 0,
+          carbs: 0,
+        };
+      }
+      entriesMap[meal.meal_date].calories += meal.calories;
+      entriesMap[meal.meal_date].protein += meal.protein;
+      entriesMap[meal.meal_date].carbs += meal.carbs;
+    });
+    
+    return Object.values(entriesMap);
+  }, [meals]);
+
+  // Get targets from daily goals
+  const targets = useMemo(() => {
+    const goalsMap: Record<string, number> = {};
+    dailyGoals.forEach(goal => {
+      goalsMap[goal.goal_type] = goal.target_value;
+    });
+    
+    return {
+      calories: goalsMap.calories || 2200,
+      protein: goalsMap.protein || 75,
+      carbs: goalsMap.carbs || 300,
+    };
+  }, [dailyGoals]);
+
+  // Remove the old calculateStreaks call and use database streaks
+  // const streaks = useMemo(() => calculateStreaks(dailyEntries, targets), [dailyEntries, targets]);
 
   const aggregated = useMemo(() => aggregateRange(dailyEntries, targets, timeRange), [dailyEntries, targets, timeRange]);
 
@@ -297,26 +480,273 @@ export default function AnalysisScreen() {
       Alert.alert('Export', 'Exporting with full analysis including optional suggestions.');
     }
 
-    // TODO: Integrate view capture and PDF generation:
-    // 1) Capture chart views with `react-native-view-shot` (captureRef)
-    // 2) Build HTML including captured images & summary stats
-    // 3) Use `expo-print` -> Print.printToFileAsync({ html }) to generate PDF
-    // 4) Use `expo-sharing` to share/save file
+    // Generate and share PDF
+    generatePDFAndShare();
   }
 
-  const screenWidth = Dimensions.get('window').width - 48; // adjust for padding
-  const labels = aggregated.labels;
-  const caloriesActual = aggregated.buckets.map((b) => b.calories);
-  const caloriesTarget = aggregated.buckets.map((b) => b.targetCalories);
+  async function generatePDFAndShare() {
+    try {
+      // Build HTML content for PDF
+      const html = `
+        <!DOCTYPE html>
+        <html lang="en">
+        <head>
+          <meta charset="UTF-8">
+          <meta name="viewport" content="width=device-width, initial-scale=1.0">
+          <title>Nutrition Analysis Report</title>
+          <style>
+            body {
+              font-family: Arial, sans-serif;
+              margin: 20px;
+              color: #333;
+            }
+            h1 {
+              color: #2196F3;
+              border-bottom: 2px solid #2196F3;
+              padding-bottom: 10px;
+            }
+            h2 {
+              color: #555;
+              margin-top: 20px;
+            }
+            .header {
+              text-align: center;
+              margin-bottom: 30px;
+            }
+            .section {
+              margin-bottom: 20px;
+              padding: 15px;
+              border: 1px solid #ddd;
+              border-radius: 8px;
+            }
+            .metric {
+              display: flex;
+              justify-content: space-between;
+              padding: 8px 0;
+              border-bottom: 1px solid #eee;
+            }
+            .metric:last-child {
+              border-bottom: none;
+            }
+            .metric-label {
+              font-weight: bold;
+            }
+            .metric-value {
+              color: #2196F3;
+            }
+            .streak {
+              font-size: 24px;
+              color: #FF9800;
+              text-align: center;
+              margin: 10px 0;
+            }
+            .data-table {
+              width: 100%;
+              border-collapse: collapse;
+              margin-top: 10px;
+            }
+            .data-table th,
+            .data-table td {
+              border: 1px solid #ddd;
+              padding: 8px;
+              text-align: left;
+            }
+            .data-table th {
+              background-color: #2196F3;
+              color: white;
+            }
+            .footer {
+              margin-top: 30px;
+              text-align: center;
+              font-size: 12px;
+              color: #999;
+            }
+          </style>
+        </head>
+        <body>
+          <div class="header">
+            <h1>🍎 IncognEatO Nutrition Report</h1>
+            <p>Generated on ${new Date().toLocaleDateString()}</p>
+            <p><strong>Time Range:</strong> ${timeRange.charAt(0).toUpperCase() + timeRange.slice(1)}</p>
+            <p><strong>Privacy Mode:</strong> ${privacyMode.toUpperCase()}</p>
+          </div>
 
-  const chartConfig = {
-    backgroundGradientFrom: '#ffffff',
-    backgroundGradientTo: '#ffffff',
-    decimalPlaces: 0,
-    color: (opacity = 1) => `rgba(33, 150, 243, ${opacity})`, // primary
-    labelColor: (opacity = 1) => `rgba(0,0,0, ${opacity})`,
-    propsForDots: { r: '3' },
-  };
+          <div class="section">
+            <h2>📊 Streaks</h2>
+            <div class="streak">🔥 Current Streak: ${streakData.current_streak} days</div>
+            <div class="metric">
+              <span class="metric-label">Best Streak:</span>
+              <span class="metric-value">${streakData.best_streak} days</span>
+            </div>
+          </div>
+
+          <div class="section">
+            <h2>📈 Summary Statistics (${timeRange})</h2>
+            <div class="metric">
+              <span class="metric-label">Average Calories:</span>
+              <span class="metric-value">${summaryStats.averageCalories} kcal</span>
+            </div>
+            <div class="metric">
+              <span class="metric-label">Average Protein:</span>
+              <span class="metric-value">${summaryStats.averageProtein} g</span>
+            </div>
+            <div class="metric">
+              <span class="metric-label">Average Carbs:</span>
+              <span class="metric-value">${summaryStats.averageCarbs} g</span>
+            </div>
+          </div>
+
+          <div class="section">
+            <h2>🎯 Your Goals</h2>
+            <div class="metric">
+              <span class="metric-label">Calorie Target:</span>
+              <span class="metric-value">${targets.calories} kcal</span>
+            </div>
+            <div class="metric">
+              <span class="metric-label">Protein Target:</span>
+              <span class="metric-value">${targets.protein} g</span>
+            </div>
+            <div class="metric">
+              <span class="metric-label">Carbs Target:</span>
+              <span class="metric-value">${targets.carbs} g</span>
+            </div>
+          </div>
+
+          <div class="section">
+            <h2>📅 Daily Breakdown</h2>
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Date</th>
+                  <th>Calories</th>
+                  <th>Protein (g)</th>
+                  <th>Carbs (g)</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${aggregated.buckets.map((bucket, index) => `
+                  <tr>
+                    <td>${labels[index]}</td>
+                    <td>${Math.round(bucket.calories)}</td>
+                    <td>${Math.round(bucket.protein)}</td>
+                    <td>${Math.round(bucket.carbs)}</td>
+                  </tr>
+                `).join('')}
+              </tbody>
+            </table>
+          </div>
+
+          <div class="footer">
+            <p>🔒 ${privacyMode === 'green' 
+              ? 'Green Mode: All data processed locally' 
+              : privacyMode === 'yellow' 
+              ? 'Yellow Mode: Limited analysis' 
+              : 'Red Mode: Full analysis enabled'
+            }</p>
+            <p>Generated by IncognEatO • Your privacy-first nutrition tracker</p>
+          </div>
+        </body>
+        </html>
+      `;
+
+      // Generate PDF
+      const { uri } = await Print.printToFileAsync({ html });
+      
+      // Check if sharing is available
+      const isAvailable = await Sharing.isAvailableAsync();
+      if (!isAvailable) {
+        Alert.alert('Error', 'Sharing is not available on this device');
+        return;
+      }
+
+      // Share the PDF
+      await Sharing.shareAsync(uri, {
+        mimeType: 'application/pdf',
+        dialogTitle: 'Share Your Nutrition Report',
+        UTI: 'com.adobe.pdf',
+      });
+    } catch (error) {
+      console.error('Failed to generate PDF:', error);
+      Alert.alert('Error', 'Failed to generate PDF. Please try again.');
+    }
+  }
+
+  // Calculate an inner chart width that accounts for ScreenLayout horizontal padding (24 * 2)
+  // and Card padding (16 * 2) so the chart doesn't overflow and clip axis labels.
+
+
+  const labels = aggregated.labels;
+  // Abbreviate / thin out x labels depending on range so they are readable
+  const months = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+  const displayLabels = labels.map((l, i) => {
+    if (timeRange === 'yearly') {
+      const m = Number(l.split('/')[0]);
+      return months[m - 1] ?? l;
+    }
+    if (timeRange === 'monthly') {
+      return labels.length > 15 ? (i % 3 === 0 ? l : '') : l;
+    }
+    return l.replace(/^\d+\//, (s) => s);
+  });
+
+  const caloriesActual = aggregated.buckets.map((b) => b.calories);
+
+  const maxCalories = React.useMemo(() => {
+    if (timeRange === 'yearly') {
+      const avgs = aggregated.buckets.map((b) => {
+        const parts = b.label.split('/');
+        const month = Number(parts[0]) - 1;
+        const year = Number(parts[1]);
+        const days = new Date(year, month + 1, 0).getDate();
+        return Math.round(b.calories / Math.max(1, days));
+      });
+      return Math.max(...avgs, targets.calories);
+    }
+    return Math.max(...aggregated.buckets.map((b) => b.calories), targets.calories);
+  }, [aggregated, targets, timeRange]);
+
+  const maxProtein = React.useMemo(() => {
+    if (timeRange === 'yearly') {
+      const avgs = aggregated.buckets.map((b) => {
+        const parts = b.label.split('/');
+        const month = Number(parts[0]) - 1;
+        const year = Number(parts[1]);
+        const days = new Date(year, month + 1, 0).getDate();
+        return Math.round(b.protein / Math.max(1, days));
+      });
+      return Math.max(...avgs, targets.protein);
+    }
+    return Math.max(...aggregated.buckets.map((b) => b.protein), targets.protein);
+  }, [aggregated, targets, timeRange]);
+
+  const maxCarbs = React.useMemo(() => {
+    if (timeRange === 'yearly') {
+      const avgs = aggregated.buckets.map((b) => {
+        const parts = b.label.split('/');
+        const month = Number(parts[0]) - 1;
+        const year = Number(parts[1]);
+        const days = new Date(year, month + 1, 0).getDate();
+        return Math.round(b.carbs / Math.max(1, days));
+      });
+      return Math.max(...avgs, targets.carbs);
+    }
+    return Math.max(...aggregated.buckets.map((b) => b.carbs), targets.carbs);
+  }, [aggregated, targets, timeRange]);
+
+  // Interactive selection state for charts
+  const [selectedPoint, setSelectedPoint] = useState<
+    | { metric: 'calories' | 'protein' | 'carbs'; label: string; value: number; sticky?: boolean }
+    | null
+  >(null);
+
+  const theme = useTheme() as any;
+
+  // Y label formatter: receives a string, convert to number and abbreviate thousands (e.g., 2200 -> 2.2k)
+  const formatYLabel = (yValue: string) => {
+    const y = Number(yValue) || 0;
+    return Math.abs(y) >= 1000 ? `${(y / 1000).toFixed(1)}k` : `${y}`;
+  }; 
+
 
   return (
     <>
@@ -335,15 +765,15 @@ export default function AnalysisScreen() {
               <BaseText>Current streak</BaseText>
               <StreakNumber
                 accessible
-                accessibilityLabel={`Current streak ${streaks.currentStreak} days`}
+                accessibilityLabel={`Current streak ${streakData.current_streak} days`}
               >
-                🔥 {streaks.currentStreak} d
+                🔥 {streakData.current_streak} d
               </StreakNumber>
             </StreakRow>
             <MediumGap />
             <StreakRow>
               <BaseText>Best streak</BaseText>
-              <MetricValue>{streaks.bestStreak} d</MetricValue>
+              <MetricValue>{streakData.best_streak} d</MetricValue>
             </StreakRow>
           </StreakCardBase>
 
@@ -369,55 +799,322 @@ export default function AnalysisScreen() {
                 <BaseText>No data for this range</BaseText>
               ) : (
                 <>
-                  <Heading2Text>Calories</Heading2Text>
-                  <LineChart
-                    data={{
-                      labels,
-                      datasets: [
-                        { data: caloriesActual, color: () => 'rgba(33,150,243,1)', strokeWidth: 2 },
-                        { data: caloriesTarget, color: () => 'rgba(200,200,200,0.8)', strokeWidth: 1 },
-                      ],
-                    }}
-                    width={screenWidth}
-                    height={140}
-                    chartConfig={chartConfig}
-                    bezier
-                    withInnerLines={false}
-                    withDots={true}
-                    style={{ marginVertical: 8 }}
-                  />
+                  <Heading2Text style={{ marginBottom: 6 }}>Calories (kcal)</Heading2Text>
+                  <ChartRow>
+                    <YAxisTitle>
+                      <BaseText style={{ fontSize: 12 }}>{formatYLabel(String(maxCalories))}</BaseText>
+                      <BaseText style={{ transform: [{ rotate: '-90deg' }], fontWeight: '700' }}>kcal</BaseText>
+                      <BaseText style={{ fontSize: 12 }}>0</BaseText>
+                    </YAxisTitle>
+                    {timeRange === 'weekly' ? (
+                      <>
+                        <BarsScroll contentContainerStyle={{ paddingLeft: 8, paddingRight: 16 }}>
+                          <BarsWrapper>
+                            {aggregated.buckets.map((b, i) => {
+                              const val = b.calories;
+                              const maxVal = Math.max(...aggregated.buckets.map((x) => x.calories), targets.calories);
+                              const height = Math.max(8, Math.round((val / (maxVal || 1)) * 120));
+                              const label = displayLabels[i];
+                              return (
+                                <BarItem key={label + i} onLongPress={() => setSelectedPoint({ metric: 'calories', label, value: val, sticky: true })} onPressOut={() => { if (selectedPoint?.sticky) setSelectedPoint(null); }}>
+                                  <BarFill height={height} color={theme.colors.primary} />
+                                  <BarLabel>{label.replace(/^\d+\//, '')}</BarLabel>
+                                </BarItem>
+                              );
+                            })}
+                          </BarsWrapper>
+                        </BarsScroll>
+                        <AvgBadge>
+                          <AvgBadgeText>{Math.round(caloriesActual.reduce((s, v) => s + v, 0) / Math.max(1, caloriesActual.length))} kcal</AvgBadgeText>
+                        </AvgBadge>
+                        {selectedPoint?.metric === 'calories' ? (
+                          <BaseText style={{ textAlign: 'center', marginTop: 8 }}>
+                            {selectedPoint.label}: {formatYLabel(String(selectedPoint.value))} kcal
+                          </BaseText>
+                        ) : null}
+                      </>
+                    ) : timeRange === 'yearly' ? (
+                      // Yearly view: show monthly rounded bars with monthly averages (daily average per month)
+                      <>
+                        <YearlyBarsContainer>
+                          <BarsScroll contentContainerStyle={{ paddingLeft: 8, paddingRight: 56 }}>
+                            <BarsWrapper>
+                              {aggregated.buckets.map((b, i) => {
+                                // label format is M/YYYY
+                                const parts = b.label.split('/');
+                                const month = Number(parts[0]) - 1;
+                                const year = Number(parts[1]);
+                                const daysInMonth = new Date(year, month + 1, 0).getDate();
+                                const monthlyAvg = Math.round(b.calories / Math.max(1, daysInMonth));
+                                const maxAvg = Math.max(...aggregated.buckets.map((bb, idx) => {
+                                  const p = bb.label.split('/');
+                                  const m = Number(p[0]) - 1;
+                                  const y = Number(p[1]);
+                                  const d = new Date(y, m + 1, 0).getDate();
+                                  return Math.round(bb.calories / Math.max(1, d));
+                                }), targets.calories);
+                                const height = Math.max(8, Math.round((monthlyAvg / (maxAvg || 1)) * 140));
+                                const label = displayLabels[i];
+                                return (
+                                  <BarItem key={label + i} onLongPress={() => setSelectedPoint({ metric: 'calories', label, value: monthlyAvg, sticky: true })} onPressOut={() => { if (selectedPoint?.sticky) setSelectedPoint(null); }} style={{ width: 44, marginRight: 12 }}>
+                                    <BarFill height={height} color={theme.colors.primary} />
+                                    <BarLabel>{label}</BarLabel>
+                                  </BarItem>
+                                );
+                              })}
+                            </BarsWrapper>
+                          </BarsScroll>
+                        </YearlyBarsContainer>
+                        <AvgBadge>
+                          <AvgBadgeText>{Math.round(aggregated.buckets.reduce((s, b) => s + Math.round(b.calories / Math.max(1, new Date(Number(b.label.split('/')[1]), Number(b.label.split('/')[0]) - 1 + 1, 0).getDate())), 0) / Math.max(1, aggregated.buckets.length))} kcal</AvgBadgeText>
+                        </AvgBadge>
+                        {selectedPoint?.metric === 'calories' ? (
+                          <BaseText style={{ textAlign: 'center', marginTop: 8 }}>
+                            {selectedPoint.label}: {formatYLabel(String(selectedPoint.value))} kcal (monthly avg)
+                          </BaseText>
+                        ) : null}
+                      </>
+                    ) : (
+                      // Monthly view: show daily rounded bars in a horizontal scroll
+                      <>
+                        <BarsScroll contentContainerStyle={{ paddingLeft: 8, paddingRight: 16 }}>
+                          <BarsWrapper>
+                            {aggregated.buckets.map((b, i) => {
+                              const val = b.calories;
+                              const maxVal = Math.max(...aggregated.buckets.map((x) => x.calories), targets.calories);
+                              const height = Math.max(6, Math.round((val / (maxVal || 1)) * 120));
+                              const label = displayLabels[i];
+                              return (
+                                <BarItem key={label + i} onLongPress={() => setSelectedPoint({ metric: 'calories', label, value: val, sticky: true })} onPressOut={() => { if (selectedPoint?.sticky) setSelectedPoint(null); }} style={{ width: 28, marginRight: 8 }}>
+                                  <BarFill height={height} color={theme.colors.primary} />
+                                  <BarLabel>{label.replace(/^\d+\//, '')}</BarLabel>
+                                </BarItem>
+                              );
+                            })}
+                          </BarsWrapper>
+                        </BarsScroll>
+                        <AvgBadge>
+                          <AvgBadgeText>{Math.round(caloriesActual.reduce((s, v) => s + v, 0) / Math.max(1, caloriesActual.length))} kcal</AvgBadgeText>
+                        </AvgBadge>
+                        {selectedPoint?.metric === 'calories' ? (
+                          <BaseText style={{ textAlign: 'center', marginTop: 8 }}>
+                            {selectedPoint.label}: {formatYLabel(String(selectedPoint.value))} kcal
+                          </BaseText>
+                        ) : null}
+                      </>
+                    )} 
+                  </ChartRow>
+                  <XAxisTitle>Date</XAxisTitle> 
 
                   {/* Protein chart */}
-                  <Heading2Text>Protein</Heading2Text>
-                  <LineChart
-                    data={{
-                      labels,
-                      datasets: [
-                        { data: aggregated.buckets.map((b) => b.protein), color: () => 'rgba(76,175,80,1)', strokeWidth: 2 },
-                        { data: Array(labels.length).fill(targets.protein), color: () => 'rgba(200,200,200,0.8)', strokeWidth: 1 },
-                      ],
-                    }}
-                    width={screenWidth}
-                    height={120}
-                    chartConfig={chartConfig}
-                    withDots={false}
-                  />
+                  <Heading2Text style={{ marginBottom: 6 }}>Protein (g)</Heading2Text>
+                  <ChartRow>
+                    <YAxisTitle>
+                      <BaseText style={{ fontSize: 12 }}>{formatYLabel(String(maxProtein))}</BaseText>
+                      <BaseText style={{ transform: [{ rotate: '-90deg' }], fontWeight: '700' }}>g</BaseText>
+                      <BaseText style={{ fontSize: 12 }}>0</BaseText>
+                    </YAxisTitle>
+                    {timeRange === 'weekly' ? (
+                      <>
+                        <BarsScroll contentContainerStyle={{ paddingLeft: 8, paddingRight: 16 }}>
+                          <BarsWrapper>
+                            {aggregated.buckets.map((b, i) => {
+                              const val = b.protein;
+                              const maxVal = Math.max(...aggregated.buckets.map((x) => x.protein), targets.protein);
+                              const height = Math.max(8, Math.round((val / (maxVal || 1)) * 120));
+                              const label = displayLabels[i];
+                              return (
+                                <BarItem key={label + i} onLongPress={() => setSelectedPoint({ metric: 'protein', label, value: val, sticky: true })} onPressOut={() => { if (selectedPoint?.sticky) setSelectedPoint(null); }}>
+                                  <BarFill height={height} color={'rgba(76,175,80,1)'} />
+                                  <BarLabel>{label.replace(/^\d+\//, '')}</BarLabel>
+                                </BarItem>
+                              );
+                            })}
+                          </BarsWrapper>
+                        </BarsScroll>
+                        <AvgBadge>
+                          <AvgBadgeText>{Math.round(aggregated.buckets.reduce((s, b) => s + b.protein, 0) / Math.max(1, aggregated.buckets.length))} g</AvgBadgeText>
+                        </AvgBadge>
+                        {selectedPoint?.metric === 'protein' ? (
+                          <BaseText style={{ textAlign: 'center', marginTop: 8 }}>
+                            {selectedPoint.label}: {formatYLabel(String(selectedPoint.value))} g
+                          </BaseText>
+                        ) : null}
+                      </>
+                    ) : timeRange === 'yearly' ? (
+                      <>
+                        <YearlyBarsContainer>
+                          <BarsScroll contentContainerStyle={{ paddingLeft: 8, paddingRight: 56 }}>
+                            <BarsWrapper>
+                              {aggregated.buckets.map((b, i) => {
+                                const parts = b.label.split('/');
+                                const month = Number(parts[0]) - 1;
+                                const year = Number(parts[1]);
+                                const daysInMonth = new Date(year, month + 1, 0).getDate();
+                                const monthlyAvg = Math.round(b.protein / Math.max(1, daysInMonth));
+                                const maxAvg = Math.max(...aggregated.buckets.map((bb) => {
+                                  const p = bb.label.split('/');
+                                  const m = Number(p[0]) - 1;
+                                  const y = Number(p[1]);
+                                  const d = new Date(y, m + 1, 0).getDate();
+                                  return Math.round(bb.protein / Math.max(1, d));
+                                }), targets.protein);
+                                const height = Math.max(8, Math.round((monthlyAvg / (maxAvg || 1)) * 140));
+                                const label = displayLabels[i];
+                                return (
+                                  <BarItem key={label + i} onLongPress={() => setSelectedPoint({ metric: 'protein', label, value: monthlyAvg, sticky: true })} onPressOut={() => { if (selectedPoint?.sticky) setSelectedPoint(null); }} style={{ width: 44, marginRight: 12 }}>
+                                    <BarFill height={height} color={'rgba(76,175,80,1)'} />
+                                    <BarLabel>{label}</BarLabel>
+                                  </BarItem>
+                                );
+                              })}
+                            </BarsWrapper>
+                          </BarsScroll>
+                        </YearlyBarsContainer>
+                        <AvgBadge>
+                          <AvgBadgeText>{Math.round(aggregated.buckets.reduce((s, b) => s + Math.round(b.protein / Math.max(1, new Date(Number(b.label.split('/')[1]), Number(b.label.split('/')[0]) - 1 + 1, 0).getDate())), 0) / Math.max(1, aggregated.buckets.length))} g</AvgBadgeText>
+                        </AvgBadge>
+                        {selectedPoint?.metric === 'protein' ? (
+                          <BaseText style={{ textAlign: 'center', marginTop: 8 }}>
+                            {selectedPoint.label}: {formatYLabel(String(selectedPoint.value))} g (monthly avg)
+                          </BaseText>
+                        ) : null}
+                      </>
+                    ) : (
+                      // Monthly view: show daily rounded bars
+                      <>
+                        <BarsScroll contentContainerStyle={{ paddingLeft: 8, paddingRight: 16 }}>
+                          <BarsWrapper>
+                            {aggregated.buckets.map((b, i) => {
+                              const val = b.protein;
+                              const maxVal = Math.max(...aggregated.buckets.map((x) => x.protein), targets.protein);
+                              const height = Math.max(6, Math.round((val / (maxVal || 1)) * 120));
+                              const label = displayLabels[i];
+                              return (
+                                <BarItem key={label + i} onLongPress={() => setSelectedPoint({ metric: 'protein', label, value: val, sticky: true })} onPressOut={() => { if (selectedPoint?.sticky) setSelectedPoint(null); }} style={{ width: 28, marginRight: 8 }}>
+                                  <BarFill height={height} color={'rgba(76,175,80,1)'} />
+                                  <BarLabel>{label.replace(/^\d+\//, '')}</BarLabel>
+                                </BarItem>
+                              );
+                            })}
+                          </BarsWrapper>
+                        </BarsScroll>
+                        <AvgBadge>
+                          <AvgBadgeText>{Math.round(aggregated.buckets.reduce((s, b) => s + b.protein, 0) / Math.max(1, aggregated.buckets.length))} g</AvgBadgeText>
+                        </AvgBadge>
+                        {selectedPoint?.metric === 'protein' ? (
+                          <BaseText style={{ textAlign: 'center', marginTop: 8 }}>
+                            {selectedPoint.label}: {formatYLabel(String(selectedPoint.value))} g
+                          </BaseText>
+                        ) : null}
+                      </>
+                    )} 
+                  </ChartRow>
+                  <XAxisTitle>Date</XAxisTitle> 
 
                   {/* Carbs chart */}
-                  <Heading2Text>Carbs</Heading2Text>
-                  <LineChart
-                    data={{
-                      labels,
-                      datasets: [
-                        { data: aggregated.buckets.map((b) => b.carbs), color: () => 'rgba(255,152,0,1)', strokeWidth: 2 },
-                        { data: Array(labels.length).fill(targets.carbs), color: () => 'rgba(200,200,200,0.8)', strokeWidth: 1 },
-                      ],
-                    }}
-                    width={screenWidth}
-                    height={120}
-                    chartConfig={chartConfig}
-                    withDots={false}
-                  />
+                  <Heading2Text style={{ marginBottom: 6 }}>Carbs (g)</Heading2Text>
+                  <ChartRow>
+                    <YAxisTitle>
+                      <BaseText style={{ fontSize: 12 }}>{formatYLabel(String(maxCarbs))}</BaseText>
+                      <BaseText style={{ transform: [{ rotate: '-90deg' }], fontWeight: '700' }}>g</BaseText>
+                      <BaseText style={{ fontSize: 12 }}>0</BaseText>
+                    </YAxisTitle>
+                    {timeRange === 'weekly' ? (
+                      <>
+                        <BarsScroll contentContainerStyle={{ paddingLeft: 8, paddingRight: 16 }}>
+                          <BarsWrapper>
+                            {aggregated.buckets.map((b, i) => {
+                              const val = b.carbs;
+                              const maxVal = Math.max(...aggregated.buckets.map((x) => x.carbs), targets.carbs);
+                              const height = Math.max(8, Math.round((val / (maxVal || 1)) * 120));
+                              const label = displayLabels[i];
+                              return (
+                                <BarItem key={label + i} onLongPress={() => setSelectedPoint({ metric: 'carbs', label, value: val, sticky: true })} onPressOut={() => { if (selectedPoint?.sticky) setSelectedPoint(null); }}>
+                                  <BarFill height={height} color={'rgba(255,152,0,1)'} />
+                                  <BarLabel>{label.replace(/^\d+\//, '')}</BarLabel>
+                                </BarItem>
+                              );
+                            })}
+                          </BarsWrapper>
+                        </BarsScroll>
+                        <AvgBadge>
+                          <AvgBadgeText>{Math.round(aggregated.buckets.reduce((s, b) => s + b.carbs, 0) / Math.max(1, aggregated.buckets.length))} g</AvgBadgeText>
+                        </AvgBadge>
+                        {selectedPoint?.metric === 'carbs' ? (
+                          <BaseText style={{ textAlign: 'center', marginTop: 8 }}>
+                            {selectedPoint.label}: {formatYLabel(String(selectedPoint.value))} g
+                          </BaseText>
+                        ) : null}
+                      </>
+                    ) : timeRange === 'yearly' ? (
+                      <>
+                        <BarsScroll contentContainerStyle={{ paddingLeft: 8, paddingRight: 16 }}>
+                          <BarsWrapper>
+                            {aggregated.buckets.map((b, i) => {
+                              const parts = b.label.split('/');
+                              const month = Number(parts[0]) - 1;
+                              const year = Number(parts[1]);
+                              const daysInMonth = new Date(year, month + 1, 0).getDate();
+                              const monthlyAvg = Math.round(b.carbs / Math.max(1, daysInMonth));
+                              const maxAvg = Math.max(...aggregated.buckets.map((bb) => {
+                                const p = bb.label.split('/');
+                                const m = Number(p[0]) - 1;
+                                const y = Number(p[1]);
+                                const d = new Date(y, m + 1, 0).getDate();
+                                return Math.round(bb.carbs / Math.max(1, d));
+                              }), targets.carbs);
+                              const height = Math.max(8, Math.round((monthlyAvg / (maxAvg || 1)) * 140));
+                              const label = displayLabels[i];
+                              return (
+                                <BarItem key={label + i} onLongPress={() => setSelectedPoint({ metric: 'carbs', label, value: monthlyAvg, sticky: true })} onPressOut={() => { if (selectedPoint?.sticky) setSelectedPoint(null); }} style={{ width: 48, marginRight: 8 }}>
+                                  <BarFill height={height} color={'rgba(255,152,0,1)'} />
+                                  <BarLabel>{label}</BarLabel>
+                                </BarItem>
+                              );
+                            })}
+                          </BarsWrapper>
+                        </BarsScroll>
+                        <AvgBadge>
+                          <AvgBadgeText>{Math.round(aggregated.buckets.reduce((s, b) => s + Math.round(b.carbs / Math.max(1, new Date(Number(b.label.split('/')[1]), Number(b.label.split('/')[0]) - 1 + 1, 0).getDate())), 0) / Math.max(1, aggregated.buckets.length))} g</AvgBadgeText>
+                        </AvgBadge>
+                        {selectedPoint?.metric === 'carbs' ? (
+                          <BaseText style={{ textAlign: 'center', marginTop: 8 }}>
+                            {selectedPoint.label}: {formatYLabel(String(selectedPoint.value))} g (monthly avg)
+                          </BaseText>
+                        ) : null}
+                      </>
+                    ) : (
+                      // Monthly view: show daily rounded bars
+                      <>
+                        <BarsScroll contentContainerStyle={{ paddingLeft: 8, paddingRight: 16 }}>
+                          <BarsWrapper>
+                            {aggregated.buckets.map((b, i) => {
+                              const val = b.carbs;
+                              const maxVal = Math.max(...aggregated.buckets.map((x) => x.carbs), targets.carbs);
+                              const height = Math.max(6, Math.round((val / (maxVal || 1)) * 120));
+                              const label = displayLabels[i];
+                              return (
+                                <BarItem key={label + i} onLongPress={() => setSelectedPoint({ metric: 'carbs', label, value: val, sticky: true })} onPressOut={() => { if (selectedPoint?.sticky) setSelectedPoint(null); }} style={{ width: 28, marginRight: 8 }}>
+                                  <BarFill height={height} color={'rgba(255,152,0,1)'} />
+                                  <BarLabel>{label.replace(/^\d+\//, '')}</BarLabel>
+                                </BarItem>
+                              );
+                            })}
+                          </BarsWrapper>
+                        </BarsScroll>
+                        <AvgBadge>
+                          <AvgBadgeText>{Math.round(aggregated.buckets.reduce((s, b) => s + b.carbs, 0) / Math.max(1, aggregated.buckets.length))} g</AvgBadgeText>
+                        </AvgBadge>
+                        {selectedPoint?.metric === 'carbs' ? (
+                          <BaseText style={{ textAlign: 'center', marginTop: 8 }}>
+                            {selectedPoint.label}: {formatYLabel(String(selectedPoint.value))} g
+                          </BaseText>
+                        ) : null}
+                      </>
+                    )}
+                  </ChartRow>
+                  <XAxisTitle>Date</XAxisTitle> 
                 </>
               )}
 
@@ -447,6 +1144,41 @@ export default function AnalysisScreen() {
             </ExportButton>
           </CardBase>
           <MediumGap />
+
+          {/* AI Suggestions Card */}
+          {isApiAllowed(privacyMode, 'suggestions') && (
+            <>
+              <SuggestionsCard>
+                <Heading2Text>AI Suggestions</Heading2Text>
+                <MediumGap />
+                {loadingSuggestions ? (
+                  <LoadingText>Loading personalized suggestions...</LoadingText>
+                ) : suggestions ? (
+                  <Markdown
+                    style={{
+                      body: { color: theme.colors.text, fontFamily: theme.fonts.regular.fontFamily },
+                      heading1: { color: theme.colors.text, fontSize: 20, fontWeight: 'bold', marginBottom: 8, fontFamily: theme.fonts.bold.fontFamily },
+                      heading2: { color: theme.colors.text, fontSize: 18, fontWeight: 'bold', marginBottom: 6, fontFamily: theme.fonts.bold.fontFamily },
+                      heading3: { color: theme.colors.text, fontSize: 16, fontWeight: 'bold', marginBottom: 4, fontFamily: theme.fonts.bold.fontFamily },
+                      paragraph: { color: theme.colors.text, marginBottom: 8, lineHeight: 22, fontFamily: theme.fonts.regular.fontFamily },
+                      listItem: { color: theme.colors.text, marginBottom: 4, fontFamily: theme.fonts.regular.fontFamily },
+                      bullet_list: { marginBottom: 8 },
+                      ordered_list: { marginBottom: 8 },
+                      code_inline: { backgroundColor: theme.colors.surface, color: theme.colors.primary, paddingHorizontal: 4, borderRadius: 3, fontFamily: theme.fonts.regular.fontFamily },
+                      code_block: { backgroundColor: theme.colors.surface, padding: 8, borderRadius: 4, marginBottom: 8, fontFamily: theme.fonts.regular.fontFamily },
+                      strong: { fontWeight: 'bold', color: theme.colors.text, fontFamily: theme.fonts.bold.fontFamily },
+                      em: { fontStyle: 'italic', color: theme.colors.text, fontFamily: theme.fonts.regular.fontFamily },
+                    }}
+                  >
+                    {suggestions}
+                  </Markdown>
+                ) : (
+                  <BaseText style={{ color: theme.colors.disabledText }}>No suggestions available</BaseText>
+                )}
+              </SuggestionsCard>
+              <MediumGap />
+            </>
+          )}
 
           <CardBase>
             <Heading2Text>Key Insights</Heading2Text>

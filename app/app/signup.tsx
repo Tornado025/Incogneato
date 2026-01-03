@@ -35,14 +35,12 @@ export default function SignUpScreen() {
     healthConditions: '',
   });
 
-  const [privacyMode, setPrivacyMode] = useState<PrivacyMode>('analytics');
+  const [privacyMode, setPrivacyMode] = useState<PrivacyMode>('red');
 
   const handleStartUsing = async () => {
-    // No validation - just navigate
     try {
-      // For now, just navigate to tabs
-      // TODO: Save health data and privacy settings
-      await signUp('user@example.com', 'password', 'User');
+      // Sign up user with health data and privacy settings
+      await signUp(healthData, privacyMode);
       router.push('/(tabs)/home');
     } catch (error) {
       console.error('Failed to get started:', error);
